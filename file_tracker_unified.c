@@ -1864,8 +1864,9 @@ GtkWidget *create_summary_tab(AppWindow *w) {
 
     gtk_paned_set_start_child(GTK_PANED(paned), left_box);
 
-    // Right: Details
+    // Right: Details, wide enough for the notes beside Changed and Corrupt; extra width goes to the run list
     GtkWidget *right_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_size_request(right_box, 530, -1);
     gtk_widget_set_margin_start(right_box, 8);
     gtk_widget_set_margin_end(right_box, 8);
     gtk_widget_set_margin_top(right_box, 8);
@@ -1879,6 +1880,7 @@ GtkWidget *create_summary_tab(AppWindow *w) {
     w->summary_details_text = gtk_text_view_new();
     gtk_text_view_set_editable(GTK_TEXT_VIEW(w->summary_details_text), FALSE);
     gtk_text_view_set_monospace(GTK_TEXT_VIEW(w->summary_details_text), TRUE);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(w->summary_details_text), GTK_WRAP_WORD_CHAR);
 
     GtkWidget *details_scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(details_scroll), w->summary_details_text);
@@ -1886,6 +1888,8 @@ GtkWidget *create_summary_tab(AppWindow *w) {
     gtk_box_append(GTK_BOX(right_box), details_scroll);
 
     gtk_paned_set_end_child(GTK_PANED(paned), right_box);
+    gtk_paned_set_resize_end_child(GTK_PANED(paned), FALSE);
+    gtk_paned_set_shrink_end_child(GTK_PANED(paned), FALSE);
 
     return paned;
 }
@@ -5501,11 +5505,11 @@ static void on_treeview_selection_changed(GtkTreeSelection *selection, gpointer 
                     corrupt = st && strcmp(st, "CORRUPT") == 0;
                     if (corrupt) {
                         g_string_append(text,
-                            "\nCORRUPT: a scan found a different size or contents that no\n"
-                            "longer match this SHA-256 (the original), although the\n"
-                            "file's date did not change - possible bit rot. Restore the file\n"
-                            "from a backup; the next checksum scan clears the mark when\n"
-                            "the contents match again. If the current contents are\n"
+                            "\nCORRUPT: a scan found a different size or contents that no "
+                            "longer match this SHA-256 (the original), although the "
+                            "file's date did not change - possible bit rot. Restore the file "
+                            "from a backup; the next checksum scan clears the mark when "
+                            "the contents match again. If the current contents are "
                             "good, use Accept Current Contents.\n");
                     }
                 }
@@ -6040,7 +6044,7 @@ GtkWidget *create_treeview_tab(AppWindow *w) {
 
     // Middle: options and the folder tree
     GtkWidget *left_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_size_request(left_box, 700, -1);
+    gtk_widget_set_size_request(left_box, 640, -1);
     gtk_widget_set_margin_start(left_box, 8);
     gtk_widget_set_margin_end(left_box, 8);
     gtk_widget_set_margin_top(left_box, 8);
@@ -6208,7 +6212,7 @@ GtkWidget *create_treeview_tab(AppWindow *w) {
     w->treeview_details_text = gtk_text_view_new();
     gtk_text_view_set_editable(GTK_TEXT_VIEW(w->treeview_details_text), FALSE);
     gtk_text_view_set_monospace(GTK_TEXT_VIEW(w->treeview_details_text), TRUE);
-    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(w->treeview_details_text), GTK_WRAP_CHAR);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(w->treeview_details_text), GTK_WRAP_WORD_CHAR);
     gtk_text_view_set_left_margin(GTK_TEXT_VIEW(w->treeview_details_text), 6);
     gtk_text_view_set_top_margin(GTK_TEXT_VIEW(w->treeview_details_text), 6);
     GtkWidget *details_scroll = gtk_scrolled_window_new();
@@ -6235,6 +6239,7 @@ GtkWidget *create_treeview_tab(AppWindow *w) {
     gtk_box_append(GTK_BOX(right_box), action_box);
 
     gtk_paned_set_end_child(GTK_PANED(paned), right_box);
+    gtk_paned_set_shrink_end_child(GTK_PANED(paned), FALSE);  // never clip Info or its buttons off the right edge
     return tab;
 }
 
