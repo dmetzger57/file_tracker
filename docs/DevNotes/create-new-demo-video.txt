@@ -1,0 +1,11 @@
+To record a video for a future version, run this after updating the version number:
+
+docs/marketing/demo-videos/recording/record_demo.sh
+
+- Naming: it takes the version from the Makefile and saves file_tracker-demo-<version>.mp4 next to the current video. Running it again for the same version replaces that video.
+
+- Time: a full recording takes about two minutes, and a File Tracker window opens while it runs.  For a quick, low-frame-rate check, use FAST=1 ./record_demo.sh preview.mp4 from the recording folder.
+
+- Your data: it creates its own sample drives and removes them afterwards. It won't start if a drive with one of the same names is already connected.
+
+- Changing the story: the captions and steps are in demo.c, in the same folder. The closing card's "macOS 27.3 or later" is typed in there, so update it if the requirement changes. Big changes to the app's code could also mean updating this file.
