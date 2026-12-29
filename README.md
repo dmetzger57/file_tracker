@@ -339,6 +339,7 @@ After rebuilding, run `make apps` again so the bundle picks up the new binary. I
 | `CLAUDE.md` | Notes for AI-assisted development |
 | `LICENSE` | MIT License |
 | `docs/user-guide/` | [User guide](<docs/user-guide/file_tracker - User Guide.md>): overview, workflows and detailed usage |
+| `docs/marketing/demo-videos/` | Demo videos, one per version. `recording/record_demo.sh` records one from the real app with sample drives |
 | `docs/screenshots/` | Screenshots used in this README and the user guide |
 
 ## License

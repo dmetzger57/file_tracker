@@ -84,6 +84,7 @@ gcc -Wall -Wextra -O2 \
 ### Scripts
 - `create_app_bundles.sh`: Create macOS app bundle from binary (Info.plist version from `VERSION`)
 - `make_dmg.sh`: Copies Homebrew dylibs into `Contents/Frameworks` (rewritten to `@rpath`), GTK icons/schemas into `Contents/Resources/share` (found at startup by `use_bundled_gtk_data()`), ad-hoc signs, builds the release dmg. Version is `VERSION` in the Makefile (`FT_VERSION` in C)
+- `docs/marketing/demo-videos/recording/record_demo.sh`: Records the demo video for the Makefile's `VERSION`. Its `demo.c` includes `file_tracker_unified.c` and uses `AppWindow` fields and handlers by name, so renames there can break it (`FAST=1` for a quick check)
 - `migrate_add_*.sh`: Database schema migration scripts (idempotent)
 
 ## Code Conventions
