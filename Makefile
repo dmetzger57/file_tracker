@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 CC = gcc
-VERSION = 0.0.3
+VERSION = 0.0.4
 CFLAGS = -Wall -Wextra -O2 -Wno-deprecated-declarations -DFT_VERSION='"$(VERSION)"'
 UNAME_S := $(shell uname -s)
 
@@ -22,10 +22,10 @@ LIBS = -lssl -lcrypto -lsqlite3 -lpthread
 
 all: file_tracker_unified file_tracker
 
-file_tracker: file_tracker.c
+file_tracker: file_tracker.c error_log.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o file_tracker file_tracker.c -lssl -lcrypto -lsqlite3
 
-file_tracker_unified: file_tracker_unified.c $(UNIFIED_MACOS_SRC)
+file_tracker_unified: file_tracker_unified.c error_log.h $(UNIFIED_MACOS_SRC)
 	$(CC) $(CFLAGS) $(LDFLAGS) `pkg-config --cflags --libs gtk4` -o file_tracker_unified file_tracker_unified.c $(UNIFIED_MACOS_SRC) -lssl -lcrypto -lsqlite3 $(UNIFIED_MACOS_LIBS)
 
 clean:

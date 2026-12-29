@@ -13,7 +13,7 @@ The repository contains two programs that share the same databases:
 
 ## Download
 
-Download **FileTracker-<version>.dmg** from the [latest release](https://github.com/dmetzger57/file_tracker/releases/latest), open it and drag **File Tracker Unified** to Applications. It needs an Apple silicon Mac with macOS 27.2 or later. GTK and the other libraries are inside the app, so Homebrew is not needed.
+Download **FileTracker-<version>.dmg** from the [latest release](https://github.com/dmetzger57/file_tracker/releases/latest), open it and drag **File Tracker Unified** to Applications. It needs an Apple silicon Mac with macOS 27.3 or later. GTK and the other libraries are inside the app, so Homebrew is not needed.
 
 > The app isn't notarized by Apple, so the first time you open it macOS says it can't verify the developer. Go to **System Settings → Privacy & Security** and click **Open Anyway**, or run
 > `xattr -dr com.apple.quarantine "/Applications/File Tracker Unified.app"`.
@@ -59,18 +59,24 @@ A quick verification compares only size and modification time. A deep verificati
 | **IGNORED** | Matches a pattern in `~/.rsync-ignore` (see [Ignore Patterns](#ignore-patterns)) |
 | **ERROR** | Could not be processed (permission denied, path too long, unreadable) |
 
-With *Update Database* on (`-u` on the command line), changed files have their stored size, time and checksum updated, new files are added, and missing files are marked `status = 'MISSING'` so they are reported only once. Without it, the run and its log are still saved but the `files` table is left alone.
+A scan stops before touching the database if the folder can't be read, e.g. because the drive is not connected. If the drive is disconnected during a scan, the run logs an ERROR for it and no files are reported or marked MISSING.
+
+With *Update Database* on (`-u` on the command line), changed files have their stored size, time and checksum updated, new files are added, and missing files are marked `status = 'MISSING'` so they are reported only once. New files found by a scan without checksum verification are stored without a checksum; the next checksum scan with *Update Database* on adds it (and reports how many it added). Without *Update Database*, the run and its log are still saved but the `files` table is left alone.
 
 ### Bit Rot
 
 When a file's contents changed but its modification time did not, nothing wrote to the file the normal way (a normal write updates the time), so the change is treated as corruption rather than an edit. A different size is caught by every scan; a same-size change needs a checksum scan:
 
-- The file is logged as **CORRUPT** (counted in the run's Changed total, which the scan results list separately as Corrupt) and the scan ends with a warning.
+- The file is logged as **CORRUPT** (shown separately from Changed files, although the database's `num_changed` includes both) and the scan ends with a warning.
 - With *Update Database* on, the file is marked `status = 'CORRUPT'` in the `files` table and its **original checksum and size are kept**, so the damage stays visible. Later scans keep reporting it as CORRUPT, including quick (mtime-only) scans, which cannot re-check it.
 - The mark clears by itself when the file is fixed: a checksum scan finds the contents match the original checksum again (restored from a backup with its original date), or the file is rewritten (its date changes, which stores the new size and checksum).
 - If the current contents are known to be good, select the file in the TreeView and click **Accept Current Contents**: its checksum is recomputed and stored, and the mark is cleared.
 
 A read-only checksum scan reports CORRUPT files in its log but does not mark them.
+
+### Errors and Corruption File
+
+A run that meets an error or a CORRUPT file also writes a text file, `~/data/file_tracker/file_tracker-errors_and_corruption-YYYY-MM-DD-HHMMSS.txt`, named after the time the run started. It lists each error with its reason, and each corrupt file with its current and recorded size and checksum. A run without errors or corruption creates no file. Both programs write it, with *Update Database* on or off, and show its path when the run ends.
 
 ## Desktop Application
 
@@ -130,7 +136,9 @@ Browse one database's file index like Finder's list view, whether or not the dri
 
 ### Summary
 
-Pick a database to see its 10 most recent runs, with counts of unchanged, changed, new, missing, ignored and error files. Select a run to see its totals, with corrupt files listed apart from changed ones. **Refresh** reloads the database list and runs.
+Pick a database to see its 10 most recent runs, with counts of unchanged, changed, corrupt, new, missing, ignored and error files. Select a run to see its totals. **Refresh** reloads the database list and runs.
+
+- **Changed or Corrupt:** the two are counted apart, in the run list (**Chg** and **Corrupt** columns) and in the totals. Changed files were written: their modification date changed. Corrupt files have a different checksum or size although their modification date did not change. See [Bit Rot](#bit-rot).
 
 - **Colors:** as on the Logs tab. A run with corrupt or error entries is red, a run with changed or missing files (and none corrupt or in error) is gold. In the totals, non-zero Corrupt and Errors counts are red, Changed and Missing yellow, New green.
 
@@ -306,8 +314,8 @@ After rebuilding, run `make apps` again so the bundle picks up the new binary. I
 ## Recommended Workflow
 
 - **Initial baseline:** select the drive in File Scanner, enable *Update Database* and *Verify Checksums*, add a note such as "Initial baseline", and start the scan.
-- **Weekly quick check:** same, with *Verify Checksums* turned off.
-- **Monthly deep check:** same, with *Verify Checksums* on. Only this catches content changes that leave the size and modification time untouched (a quick check still catches a size change with an unchanged time).
+- **Weekly quick check:** same drive, with *Verify Checksums* and *Update Database* turned off. New files are then recorded, with their checksums, by the next deep check.
+- **Monthly deep check:** with *Verify Checksums* and *Update Database* on. Only this catches content changes that leave the size and modification time untouched (a quick check still catches a size change with an unchanged time).
 - **Investigate:** Summary for the totals, Logs filtered to Changed / Missing / Errors for the files, TreeView to browse a drive as of any run.
 
 ## Performance
@@ -321,6 +329,7 @@ After rebuilding, run `make apps` again so the bundle picks up the new binary. I
 |------|----------|
 | `file_tracker_unified.c` | Desktop application |
 | `file_tracker.c` | Command-line scanner |
+| `error_log.h` | Per-run errors and corruption file, shared by both programs |
 | `macos_dock_menu.m` | macOS Dock menu ("New Window") for the desktop application |
 | `macos_appearance.m` | Follows the macOS Light/Dark appearance in the desktop application |
 | `Makefile`, `create_app_bundles.sh`, `icon/` | Build and `.app` packaging |
@@ -329,7 +338,8 @@ After rebuilding, run `make apps` again so the bundle picks up the new binary. I
 | `launcher.c`, `launcher.m` | Legacy `.app` launchers. Not used: the bundle now runs the real binary directly |
 | `CLAUDE.md` | Notes for AI-assisted development |
 | `LICENSE` | MIT License |
-| `docs/screenshots/` | Screenshots used in this README |
+| `docs/user-guide/` | [User guide](<docs/user-guide/file_tracker - User Guide.md>): overview, workflows and detailed usage |
+| `docs/screenshots/` | Screenshots used in this README and the user guide |
 
 ## License
 

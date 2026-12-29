@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "error_log.h"
 
 #define HASH_SIZE 65
 #define MAX_PATH 4096
@@ -37,7 +38,10 @@ typedef struct {
     sqlite3_int64 run_id;
     long total, processed;
     long unchanged, changed, new_files, missing, ignored, errors;
+    long checksums_added;  // UNCHANGED files whose record had no checksum until this scan
+    dev_t scan_dev;        // device of scan_path when the scan started, to notice a disconnected drive
     long corrupt;  // checksum or size differs, date does not (bit rot); counted in meta.num_changed
+    ErrorLog error_log;  // text file of this run's errors and corruption, created by the first one
 } Ctx;
 
 static char *ignore_list[MAX_IGNORES];
@@ -129,6 +133,7 @@ static int path_is_ignored(const char *root, const char *path) {
     return is_ignored(rel, 0);
 }
 
+// Returns 0 with errno set when the file cannot be read
 static int compute_sha256(const char *path, char *output_buffer) {
     FILE *file = fopen(path, "rb");
     if (!file) return 0;
@@ -144,11 +149,13 @@ static int compute_sha256(const char *path, char *output_buffer) {
     while ((bytes = fread(buffer, 1, sizeof(buffer), file)) > 0) {
         EVP_DigestUpdate(mdctx, buffer, bytes);
     }
+    int read_errno = errno;
     int failed = ferror(file);
     fclose(file);
 
     if (failed) {
         EVP_MD_CTX_free(mdctx);
+        errno = read_errno;
         return 0;
     }
 
@@ -317,8 +324,9 @@ static void process_ignored(Ctx *c, const char *filepath, const char *filename) 
     }
 }
 
-static void process_error(Ctx *c, const char *filepath) {
+static void process_error(Ctx *c, const char *filepath, int err) {
     c->errors++;
+    error_log_error(&c->error_log, filepath, strerror(err));
     log_entry(c, "ERROR", filepath, "", 0, 0);
 }
 
@@ -362,7 +370,7 @@ static void process_file(Ctx *c, const char *filepath, const char *filename, con
     if (c->verify_checksum) {
         have_checksum = compute_sha256(filepath, checksum);
         if (!have_checksum) {
-            process_error(c, filepath);
+            process_error(c, filepath, errno);
             return;
         }
     }
@@ -397,6 +405,7 @@ static void process_file(Ctx *c, const char *filepath, const char *filename, con
         // checksum so the damage stays detectable, and mark the file.
         c->corrupt++;
         log_entry(c, "CORRUPT", filepath, have_checksum ? checksum : db_checksum, sb->st_size, sb->st_mtime);
+        error_log_corrupt(&c->error_log, filepath, db_size, sb->st_size, db_checksum, checksum, sb->st_mtime);
         if (c->update_mode && !was_corrupt) set_status(c, filepath, "CORRUPT");
         return;
     }
@@ -406,10 +415,22 @@ static void process_file(Ctx *c, const char *filepath, const char *filename, con
             // Marked CORRUPT earlier and not re-checked now (no -v): still corrupt
             c->corrupt++;
             log_entry(c, "CORRUPT", filepath, db_checksum, sb->st_size, sb->st_mtime);
+            error_log_corrupt(&c->error_log, filepath, db_size, sb->st_size, db_checksum, checksum, sb->st_mtime);
             return;
         }
         c->unchanged++;
-        log_entry(c, "UNCHANGED", filepath, db_checksum, sb->st_size, sb->st_mtime);
+        // Recorded without a checksum (added by a scan without -v): store one now, or a same-size
+        // corruption of the file could never be detected
+        int add_checksum = have_checksum && !db_checksum[0];
+        log_entry(c, "UNCHANGED", filepath, add_checksum ? checksum : db_checksum, sb->st_size, sb->st_mtime);
+        sqlite3_stmt *up;
+        if (c->update_mode && add_checksum &&
+            sqlite3_prepare_v2(c->db, "UPDATE files SET checksum = ? WHERE full_path = ?", -1, &up, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(up, 1, checksum, -1, SQLITE_STATIC);
+            sqlite3_bind_text(up, 2, filepath, -1, SQLITE_STATIC);
+            if (sqlite3_step(up) == SQLITE_DONE) c->checksums_added++;
+            sqlite3_finalize(up);
+        }
         // A CORRUPT file whose contents match the original checksum again was restored
         if (c->update_mode && was_corrupt) set_status(c, filepath, NULL);
         return;
@@ -425,7 +446,11 @@ static void process_file(Ctx *c, const char *filepath, const char *filename, con
 
     if (c->update_mode) {
         // Store a checksum matching the new content so a later -v scan has a valid baseline
-        if (!have_checksum) compute_sha256(filepath, checksum);
+        if (!have_checksum && !compute_sha256(filepath, checksum)) {
+            char reason[256];
+            snprintf(reason, sizeof(reason), "Changed file could not be read, no checksum stored: %s", strerror(errno));
+            error_log_error(&c->error_log, filepath, reason);
+        }
         sqlite3_stmt *up;
         // New contents were written (the date or size changed), so an earlier CORRUPT mark no longer applies
         if (sqlite3_prepare_v2(c->db, "UPDATE files SET size=?, last_modified=?, checksum=?, "
@@ -470,7 +495,7 @@ static long count_files(const char *root, const char *dirpath) {
 static void scan_directory(Ctx *c, const char *dirpath) {
     DIR *dir = opendir(dirpath);
     if (!dir) {
-        process_error(c, dirpath);
+        process_error(c, dirpath, errno);
         return;
     }
 
@@ -480,7 +505,7 @@ static void scan_directory(Ctx *c, const char *dirpath) {
 
         char filepath[MAX_PATH];
         if (!join_path(filepath, sizeof(filepath), dirpath, entry->d_name)) {
-            process_error(c, dirpath);  // path too long
+            process_error(c, dirpath, ENAMETOOLONG);
             continue;
         }
 
@@ -495,7 +520,7 @@ static void scan_directory(Ctx *c, const char *dirpath) {
 
         if (!stat_ok) {
             // Dangling symlinks are skipped; anything else (e.g. permissions) is an error
-            if (stat_errno != ENOENT) process_error(c, filepath);
+            if (stat_errno != ENOENT) process_error(c, filepath, stat_errno);
             continue;
         }
 
@@ -509,10 +534,28 @@ static void scan_directory(Ctx *c, const char *dirpath) {
     closedir(dir);
 }
 
+// FALSE when the drive was disconnected since the scan started: every file would look MISSING
+static int scan_root_present(const Ctx *c) {
+    struct stat sb;
+    return stat(c->scan_path, &sb) == 0 && S_ISDIR(sb.st_mode) && sb.st_dev == c->scan_dev;
+}
+
+static void report_scan_root_lost(Ctx *c) {
+    static const char *reason = "The folder is no longer available (drive disconnected?). Missing files were not checked for";
+    c->errors++;
+    log_entry(c, "ERROR", c->scan_path, "", 0, 0);
+    error_log_error(&c->error_log, c->scan_path, reason);
+    fprintf(stderr, "Error: %s: %s\n", c->scan_path, reason);
+}
+
 // Files recorded under the scan path that are gone from disk. In update mode they are marked
 // MISSING in the files table; rows already marked MISSING are skipped so they are reported once.
 static void find_missing(Ctx *c) {
     if (!c->db) return;
+    if (!scan_root_present(c)) {
+        report_scan_root_lost(c);
+        return;
+    }
 
     char prefix[MAX_PATH];
     snprintf(prefix, sizeof(prefix), "%s%s", c->scan_path, strcmp(c->scan_path, "/") == 0 ? "" : "/");
@@ -542,6 +585,18 @@ static void find_missing(Ctx *c) {
         ids[id_count++] = sqlite3_column_int64(stmt, 0);
     }
     sqlite3_finalize(stmt);
+
+    if (id_count > 0 && !scan_root_present(c)) {
+        // Disconnected during the check: the files found missing probably are not
+        if (sqlite3_prepare_v2(c->db, "DELETE FROM run_logs WHERE run_id = ? AND status = 'MISSING'", -1, &stmt, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(stmt, 1, c->run_id);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
+        c->missing = 0;
+        id_count = 0;
+        report_scan_root_lost(c);
+    }
 
     if (c->update_mode && id_count > 0) {
         sqlite3_stmt *up;
@@ -618,9 +673,19 @@ static int make_db_dir(void) {
     return (mkdir(path, 0755) == 0 || errno == EEXIST) ? 0 : -1;
 }
 
+// Closes the run's error file, if it has one, and says where it is
+static void finish_error_log(Ctx *c) {
+    error_log_finish(&c->error_log, c->run_id, should_stop);
+    if (c->error_log.path[0]) printf("Errors and corruption are listed in %s\n", c->error_log.path);
+    if (c->error_log.open_error[0]) {
+        fprintf(stderr, "Warning: the errors and corruption file was not saved: %s\n", c->error_log.open_error);
+    }
+}
+
 static int open_database(Ctx *c) {
     if (sqlite3_open(c->db_path, &c->db) != SQLITE_OK) {
         fprintf(stderr, "Error: cannot open database %s: %s\n", c->db_path, sqlite3_errmsg(c->db));
+        error_log_error(&c->error_log, c->db_path, sqlite3_errmsg(c->db));
         return -1;
     }
     sqlite3_busy_timeout(c->db, 30000);
@@ -644,6 +709,7 @@ static int open_database(Ctx *c) {
     if (sqlite3_prepare_v2(c->db, "SELECT size, last_modified, checksum, status FROM files WHERE full_path = ?",
                            -1, &c->find_stmt, NULL) != SQLITE_OK) {
         fprintf(stderr, "Error: %s is not a File Tracker database: %s\n", c->db_path, sqlite3_errmsg(c->db));
+        error_log_error(&c->error_log, c->db_path, sqlite3_errmsg(c->db));
         return -1;
     }
     return 0;
@@ -685,6 +751,7 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "Error: %s is not a directory\n", ctx.scan_path);
         return 1;
     }
+    ctx.scan_dev = sb.st_dev;
 
     // Database name is the last path component, as in the Scanner tab
     const char *db_name = strrchr(ctx.scan_path, '/') + 1;
@@ -699,7 +766,11 @@ int main(int argc, char *argv[]) {
     }
     snprintf(ctx.db_path, sizeof(ctx.db_path), "%s/%s.db", db_dir, db_name);
 
-    if (open_database(&ctx) != 0) return 1;
+    error_log_init(&ctx.error_log, ctx.scan_path, ctx.db_path, ctx.verify_checksum, ctx.update_mode);
+    if (open_database(&ctx) != 0) {
+        finish_error_log(&ctx);
+        return 1;
+    }
 
     load_ignore_list();
     signal(SIGINT, on_signal);
@@ -755,12 +826,17 @@ int main(int argc, char *argv[]) {
 
     printf("Total: %ld - Processed: %ld - New: %ld - Changed: %ld - Corrupt: %ld - Unchanged: %ld - Missing: %ld - Errors: %ld\n",
            ctx.total, ctx.processed, ctx.new_files, ctx.changed, ctx.corrupt, ctx.unchanged, ctx.missing, ctx.errors);
+    if (ctx.checksums_added > 0) {
+        printf("Checksums added: %ld file(s) had been recorded without one\n", ctx.checksums_added);
+    }
     if (ctx.corrupt > 0) {
         printf("WARNING: %ld file(s) changed (checksum or size) although the modification date is unchanged "
                "(possible bit rot).%s\n", ctx.corrupt,
                ctx.update_mode ? " They are marked CORRUPT and their original checksums and sizes are kept."
                                : " Run with -u to mark them CORRUPT in the database.");
     }
+
+    finish_error_log(&ctx);
 
     for (int i = 0; i < ignore_count; i++) free(ignore_list[i]);
     return should_stop ? 130 : 0;

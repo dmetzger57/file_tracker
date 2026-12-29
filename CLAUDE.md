@@ -38,6 +38,7 @@ file_tracker_unified → SQLite DB (~/db/FileTracker/*.db)
 - Drive tracking: `drives.db` in the same folder
 - Code: always build paths from `db_dir_path` (GUI) / `db_dir` (CLI), never from `$HOME`; the GUI shows the folder in the page header (`w->db_folder_label`)
 - Ignore list: `~/.rsync-ignore`
+- Errors and corruption file: `~/data/file_tracker/file_tracker-errors_and_corruption-YYYY-MM-DD-HHMMSS.txt`, one per run, created only when the run has an ERROR or CORRUPT entry (`error_log.h`)
 
 ## Build System
 
@@ -70,12 +71,13 @@ gcc -Wall -Wextra -O2 \
 ### Application
 - `file_tracker_unified.c` (~120KB): All-in-one GTK4 application; sidebar sections ("tabs") in a `GtkStack`
   - Scanner tab: SHA-256 / mtime scanner with an adjustable worker pool (Workers setting)
-  - Summary tab: Run history and statistics viewer
+  - Summary tab: Run history and statistics viewer; Changed and Corrupt are separate counts (Changed = `num_changed` minus the run's CORRUPT rows in `run_logs`)
   - Logs tab: Per-run detailed log viewer with filters (one at a time: a check-button radio group); drives are picked from the same Finder-style drive column as the TreeView (`w->logs_drive_list`). The column is shared code: `drive_column_new()`, `drive_list_fill()` (rows carry `db-file`), `drive_columns_set_width()`. Log lines are `[STATUS] /path`; right-click adds Copy Name / Copy Path / Copy Checksum (from `run_logs`) to the text view's own menu (`logs_add_context_menu()`, `gtk_text_view_set_extra_menu`; `logs_pick_line()` reads the clicked line)
   - Drives tab: Drive metadata tracking with auto-capacity detection
   - Locator tab: Search by filename across databases, checksum comparison
   - TreeView tab: Finder-like list view of a database's `files` table; drives are picked from a Finder-style list (`w->treeview_drive_list`) beside the app sidebar and the tree starts at the drive root (`/Volumes/<name>`, or `/`); folders load lazily on `test-expand-row` (placeholder child) with one range query (`full_path >= 'dir/' AND full_path < 'dir0'`) grouped by the next path component. Row status = `files.status` (MISSING/CORRUPT) else the latest run's NEW/CHANGED (`treeview_status_expr()`, `TV_LAST_RUN` subqueries); the Show only toggles (All/Unchanged/New/Modified/Deleted/Missing/Corrupt) are one `gtk_toggle_button_set_group` group (one selected; drive open or tab entry resets to All via `treeview_reset_filter()`) and become `w->treeview_filter` (`treeview_build_filter()`), applied to every TreeView files query. The Run combo (`w->treeview_run_combo`, `treeview_fill_runs()`) shows Current files (`treeview_run_id` 0) or a scan run: TreeView queries read `treeview_source(w)`, either `files` or that run's `run_logs` rows as a subquery with the files table's columns and the run's status (`treeview_build_source()`; read-only, Accept disabled). `treeview_ensure_run_index()` also adds `idx_run_logs_run_path` (run_id, full_path) for it. Logs › Open in TreeView calls `treeview_show_run()`. Right-click / Control-click a row: Copy Name / Copy Path / Copy Checksum (`treeview_add_context_menu()`; checksum read from `treeview_source(w)` by the row's `TV_COL_ID`; the `GtkPopoverMenu` is parented to the tree's box, not the `GtkTreeView`, which warns about extra children)
   - Multiple windows in one process (File > New Window ⌘N, Dock menu). All per-window widgets and state live in `AppWindow` (`w->...`); open windows are in `app_windows`. Callbacks receive the `AppWindow *` as `user_data` (or via a request struct such as `DriveDeleteRequest`/`RenameDialog`; `ScannerContext.win` for scanner idle callbacks)
+- `error_log.h`: Per-run errors and corruption text file (`ErrorLog`), included by both scanners; in the GUI call it under `ctx->lock`. Report errors through `scanner_log_error()` (GUI) / `process_error()` (CLI), which write both `run_logs` and this file
 - `macos_dock_menu.m`: Adds `applicationDockMenu:` to GTK's NSApp delegate at runtime (macOS only; linked with `-framework Cocoa`)
 - `macos_appearance.m`: Reports the macOS Light/Dark appearance and its changes; `app_apply_color_scheme()` mirrors it into GTK
 
@@ -119,6 +121,8 @@ gcc -Wall -Wextra -O2 \
 - Default: Compare mtime only (fast verification)
 - `-c` flag: Force SHA-256 recomputation (deep verification)
 - Unchanged mtime + no `-c` = skip checksum (optimization)
+- A file recorded without a checksum (NEW in a quick update scan) gets one from the next checksum update scan (still UNCHANGED; `checksums_added`)
+- Missing-file check: only while the scan root is still present on the same device (`scanner_root_present()` / `scan_root_present()`), so a disconnected drive never marks files MISSING. An unreadable scan path ends the scan before the database is opened
 
 ### Status Values
 - **UNCHANGED:** File matches database record
@@ -223,7 +227,8 @@ Created by `create_app_bundles.sh` (`make apps`), installed to /Applications via
 
 ## Documentation Files
 
-- `README.md`: The single user guide for the whole repository (application, CLI, ignore patterns, schema, build). Keep it current when behavior changes
+- `README.md`: Reference for the whole repository (application, CLI, ignore patterns, schema, build). Keep it current when behavior changes
+- `docs/user-guide/file_tracker - User Guide.md`: End-user guide (overview, workflows, usage of each section). Keep it current when behavior changes
 
 ## Common Issues
 

@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <pwd.h>
 #include <locale.h>
+#include "error_log.h"
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 // macos_dock_menu.m
@@ -288,6 +289,7 @@ static int path_is_ignored(const char *root, const char *path) {
     return is_ignored(rel, 0);
 }
 
+// Returns 0 with errno set when the file cannot be read
 int compute_sha256(const char *path, char *output_buffer) {
     FILE *file = fopen(path, "rb");
     if (!file) return 0;
@@ -305,9 +307,18 @@ int compute_sha256(const char *path, char *output_buffer) {
         EVP_DigestUpdate(mdctx, buffer, bytes);
     }
 
+    // A read error must not pass for the checksum of a shorter file: it would look like corruption
+    int read_errno = errno;
+    int failed = ferror(file);
+    fclose(file);
+    if (failed) {
+        EVP_MD_CTX_free(mdctx);
+        errno = read_errno;
+        return 0;
+    }
+
     EVP_DigestFinal_ex(mdctx, hash, &hash_len);
     EVP_MD_CTX_free(mdctx);
-    fclose(file);
 
     for (unsigned int i = 0; i < hash_len; i++) {
         sprintf(output_buffer + (i * 2), "%02x", hash[i]);
@@ -1667,7 +1678,8 @@ GtkWidget *create_drives_tab(AppWindow *w) {
 // ============================================================================
 
 
-// Summary run list columns: 0-7 shown (ID, Date, counts), then the run's CORRUPT count and its color level
+// Summary run list columns: 0-7 are ID, Date and counts (3, Changed, leaves out CORRUPT files), then the
+// run's CORRUPT count (shown after Changed) and its color level (not shown)
 enum { SUM_COL_CORRUPT = 8, SUM_COL_LEVEL, SUM_N_COLS };
 enum { SUM_LEVEL_NONE, SUM_LEVEL_WARNING, SUM_LEVEL_PROBLEM };  // as the Logs tab's Scan Runs list
 static void treeview_ensure_run_index(const char *db_path);
@@ -1718,7 +1730,7 @@ void summary_load_runs(AppWindow *w) {
                               0, sqlite3_column_int(stmt, 0),
                               1, sqlite3_column_text(stmt, 1),
                               2, sqlite3_column_int(stmt, 2),
-                              3, sqlite3_column_int(stmt, 3),
+                              3, changed,
                               4, sqlite3_column_int(stmt, 4),
                               5, sqlite3_column_int(stmt, 5),
                               6, sqlite3_column_int(stmt, 6),
@@ -1745,7 +1757,6 @@ void on_summary_run_selected(GtkTreeSelection *selection, gpointer user_data) {
     char *date;
     gtk_tree_model_get(model, &iter, 0, &run_id, 1, &date, 2, &unch, 3, &chg,
                       4, &new, 5, &miss, 6, &ign, 7, &err, SUM_COL_CORRUPT, &corrupt, -1);
-    chg -= corrupt;  // meta's num_changed includes CORRUPT; list them apart, as the scan results do
 
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(w->summary_details_text));
     GtkTextTagTable *tags = gtk_text_buffer_get_tag_table(buffer);
@@ -1766,14 +1777,18 @@ void on_summary_run_selected(GtkTreeSelection *selection, gpointer user_data) {
     gtk_text_buffer_insert(buffer, &end, line, -1);
     // Same colors as the Logs tab: corrupt and error red, changed and missing yellow, new green;
     // a count is colored only when it is not zero
-    struct { const char *name; int count; GtkTextTag *tag; } rows[] = {
-        {"Unchanged", unch, NULL}, {"Changed", chg, yellow}, {"Corrupt", corrupt, red}, {"New", new, green},
-        {"Missing", miss, yellow}, {"Ignored", ign, NULL}, {"Errors", err, red},
+    struct { const char *name; int count; GtkTextTag *tag; const char *meaning; } rows[] = {
+        {"Unchanged", unch, NULL, NULL},
+        {"Changed", chg, yellow, "written: the modification date changed"},
+        {"Corrupt", corrupt, red, "contents differ, modification date did not"},
+        {"New", new, green, NULL}, {"Missing", miss, yellow, NULL},
+        {"Ignored", ign, NULL, NULL}, {"Errors", err, red, NULL},
     };
     for (size_t i = 0; i < G_N_ELEMENTS(rows); i++) {
         char label[16];
         snprintf(label, sizeof(label), "%s:", rows[i].name);
-        snprintf(line, sizeof(line), "%-10s %'d\n", label, rows[i].count);
+        if (rows[i].meaning) snprintf(line, sizeof(line), "%-10s %'-10d (%s)\n", label, rows[i].count, rows[i].meaning);
+        else snprintf(line, sizeof(line), "%-10s %'d\n", label, rows[i].count);
         if (rows[i].tag && rows[i].count > 0) gtk_text_buffer_insert_with_tags(buffer, &end, line, -1, rows[i].tag, NULL);
         else gtk_text_buffer_insert(buffer, &end, line, -1);
     }
@@ -1823,13 +1838,20 @@ GtkWidget *create_summary_tab(AppWindow *w) {
     w->summary_tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(store));
     g_object_unref(store);
 
-    const char *titles[] = {"ID", "Date", "Unch", "Chg", "New", "Miss", "Ign", "Err"};
-    for (int i = 0; i < 8; i++) {
+    const struct { const char *title; int model_col; const char *tooltip; } columns[] = {
+        {"ID", 0, NULL}, {"Date", 1, NULL}, {"Unch", 2, NULL},
+        {"Chg", 3, "Changed: files that were written (their modification date changed)"},
+        {"Corrupt", SUM_COL_CORRUPT, "Contents differ (checksum or size) although the modification date did not change: possible bit rot"},
+        {"New", 4, NULL}, {"Miss", 5, NULL}, {"Ign", 6, NULL}, {"Err", 7, NULL},
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(columns); i++) {
         GtkCellRenderer *renderer = gtk_cell_renderer_text_new();
-        GtkTreeViewColumn *column = gtk_tree_view_column_new_with_attributes(titles[i], renderer, "text", i, NULL);
+        GtkTreeViewColumn *column = gtk_tree_view_column_new_with_attributes(columns[i].title, renderer, "text",
+                                                                             columns[i].model_col, NULL);
         gtk_tree_view_column_set_cell_data_func(column, renderer, summary_row_color, NULL, NULL);
         gtk_tree_view_column_set_resizable(column, TRUE);
         gtk_tree_view_append_column(GTK_TREE_VIEW(w->summary_tree), column);
+        if (columns[i].tooltip) gtk_widget_set_tooltip_text(gtk_tree_view_column_get_button(column), columns[i].tooltip);
     }
 
     GtkTreeSelection *selection = gtk_tree_view_get_selection(GTK_TREE_VIEW(w->summary_tree));
@@ -3132,6 +3154,9 @@ struct ScannerContext {
     sqlite3_int64 run_id;
     int unchanged, changed, new_files, missing, ignored, errors;
     int corrupt;  // checksum or size differs, date does not (bit rot); counted in meta.num_changed
+    int checksums_added;  // UNCHANGED files whose record had no checksum until this scan
+    dev_t scan_dev;       // device of scan_path when the scan started, to notice a disconnected drive
+    int root_lost;        // scan_path became unavailable during the scan
     int total_files;
     int should_stop;
     ScanLogEntry *log_buffer;
@@ -3141,7 +3166,8 @@ struct ScannerContext {
     GThread *scan_thread;
     int num_workers;
     GThreadPool *pool;
-    GMutex lock;  // guards db, counters and log_buffer while workers are running
+    GMutex lock;  // guards db, counters, log_buffer and error_log while workers are running
+    ErrorLog error_log;     // text file of this run's errors and corruption, created by the first one
     char drive_error[512];  // set when the drive's drives.db entry could not be added or updated
     char open_error[512];   // set when the scan path itself could not be opened
     GString *activity;      // finishing steps done so far, shown in Results (scanner thread only)
@@ -3190,6 +3216,13 @@ void scanner_log_message(ScannerContext *ctx, const char *status, const char *pa
     ctx->log_count++;
     // Every file is logged under ctx->lock, so this is where the scan's writes get committed
     if (ctx->db) scanner_maybe_commit(ctx);
+}
+
+// Counts and logs a file or folder that could not be processed. Caller holds ctx->lock.
+static void scanner_log_error(ScannerContext *ctx, const char *path, int err) {
+    ctx->errors++;
+    scanner_log_message(ctx, "ERROR", path, "", 0, 0);
+    error_log_error(&ctx->error_log, path, strerror(err));
 }
 
 gboolean scanner_update_progress(gpointer data) {
@@ -3301,9 +3334,30 @@ static void scanner_ensure_status_column(sqlite3 *db) {
     if (!has_status) sqlite3_exec(db, "ALTER TABLE files ADD COLUMN status TEXT;", 0, 0, 0);
 }
 
+// FALSE when the drive was disconnected since the scan started: every file would look MISSING
+static gboolean scanner_root_present(const ScannerContext *ctx) {
+    struct stat sb;
+    return stat(ctx->scan_path, &sb) == 0 && S_ISDIR(sb.st_mode) && sb.st_dev == ctx->scan_dev;
+}
+
+static void scanner_report_root_lost(ScannerContext *ctx) {
+    ctx->root_lost = 1;
+    ctx->errors++;
+    scanner_log_message(ctx, "ERROR", ctx->scan_path, "", 0, 0);
+    error_log_error(&ctx->error_log, ctx->scan_path,
+                    "The folder is no longer available (drive disconnected?). Missing files were not checked for");
+    g_idle_add(scanner_update_progress, ctx);
+}
+
 // Files recorded under the scan path that are gone from disk. In update mode they are marked
 // MISSING in the files table; rows already marked MISSING are skipped so they are reported once.
 static void scanner_find_missing(ScannerContext *ctx) {
+    if (!scanner_root_present(ctx)) {
+        scanner_report_root_lost(ctx);
+        return;
+    }
+    int log_count_before = ctx->log_count;
+
     char prefix[MAX_PATH];
     size_t len = strlen(ctx->scan_path);
     snprintf(prefix, sizeof(prefix), "%s%s", ctx->scan_path, (len > 0 && ctx->scan_path[len - 1] == '/') ? "" : "/");
@@ -3339,6 +3393,14 @@ static void scanner_find_missing(ScannerContext *ctx) {
         ids[id_count++] = sqlite3_column_int64(stmt, 0);
     }
     sqlite3_finalize(stmt);
+    if (id_count > 0 && !scanner_root_present(ctx)) {
+        // Disconnected during the check: the files found missing probably are not
+        free(ids);
+        ctx->missing = 0;
+        ctx->log_count = log_count_before;
+        scanner_report_root_lost(ctx);
+        return;
+    }
     char done[160];
     snprintf(done, sizeof(done), "Checked %s database entries for missing files: %s missing",
              format_count(checked, n[0], sizeof(n[0])), format_count(id_count, n[1], sizeof(n[1])));
@@ -3442,6 +3504,21 @@ void scanner_process_file(ScannerContext *ctx, const char *filepath, const char 
     struct stat sb;
     if (stat(filepath, &sb) != 0 || !S_ISREG(sb.st_mode)) return;
 
+    // An unreadable file is an error, whatever the database says about it
+    char checksum[HASH_SIZE] = "";
+    int has_checksum = 0;
+    if (ctx->enable_checksum) {
+        has_checksum = compute_sha256(filepath, checksum);
+        if (!has_checksum) {
+            int err = errno;
+            g_mutex_lock(&ctx->lock);
+            scanner_log_error(ctx, filepath, err);
+            g_mutex_unlock(&ctx->lock);
+            g_idle_add(scanner_update_progress, ctx);
+            return;
+        }
+    }
+
     long long db_size = 0, db_mtime = 0;
     char db_checksum[HASH_SIZE] = "";
     int found, reappeared = 0, was_corrupt = 0;
@@ -3465,12 +3542,6 @@ void scanner_process_file(ScannerContext *ctx, const char *filepath, const char 
     g_mutex_unlock(&ctx->lock);
 
     if (found && !reappeared) {
-        char checksum[HASH_SIZE] = "";
-        int has_checksum = 0;
-        if (ctx->enable_checksum) {
-            has_checksum = compute_sha256(filepath, checksum);
-        }
-
         int size_diff = db_size != sb.st_size;
         int time_diff = db_mtime != sb.st_mtime;
         int verified = ctx->enable_checksum && has_checksum && strlen(db_checksum) > 0;
@@ -3483,6 +3554,7 @@ void scanner_process_file(ScannerContext *ctx, const char *filepath, const char 
             g_mutex_lock(&ctx->lock);
             ctx->corrupt++;
             scanner_log_message(ctx, "CORRUPT", filepath, has_checksum ? checksum : db_checksum, sb.st_size, sb.st_mtime);
+            error_log_corrupt(&ctx->error_log, filepath, db_size, sb.st_size, db_checksum, checksum, sb.st_mtime);
             if (ctx->update_mode && !was_corrupt) scanner_set_file_status(ctx, filepath, "CORRUPT");
             g_mutex_unlock(&ctx->lock);
 
@@ -3491,6 +3563,7 @@ void scanner_process_file(ScannerContext *ctx, const char *filepath, const char 
             g_mutex_lock(&ctx->lock);
             ctx->corrupt++;
             scanner_log_message(ctx, "CORRUPT", filepath, db_checksum, sb.st_size, sb.st_mtime);
+            error_log_corrupt(&ctx->error_log, filepath, db_size, sb.st_size, db_checksum, checksum, sb.st_mtime);
             g_mutex_unlock(&ctx->lock);
 
         } else if (sum_diff) {
@@ -3509,11 +3582,13 @@ void scanner_process_file(ScannerContext *ctx, const char *filepath, const char 
             // Always store a checksum that matches the new content
             char new_checksum[HASH_SIZE];
             g_strlcpy(new_checksum, checksum, sizeof(new_checksum));
-            if (ctx->update_mode && !has_checksum) {
-                compute_sha256(filepath, new_checksum);
+            char reason[256] = "";
+            if (ctx->update_mode && !has_checksum && !compute_sha256(filepath, new_checksum)) {
+                snprintf(reason, sizeof(reason), "Changed file could not be read, no checksum stored: %s", strerror(errno));
             }
 
             g_mutex_lock(&ctx->lock);
+            if (reason[0]) error_log_error(&ctx->error_log, filepath, reason);
             ctx->changed++;
             scanner_log_message(ctx, log_mesg, filepath, checksum, sb.st_size, sb.st_mtime);
             if (ctx->update_mode) scanner_update_file_row(ctx, filepath, &sb, new_checksum);
@@ -3521,15 +3596,23 @@ void scanner_process_file(ScannerContext *ctx, const char *filepath, const char 
         } else {
             g_mutex_lock(&ctx->lock);
             ctx->unchanged++;
-            scanner_log_message(ctx, "UNCHANGED", filepath, db_checksum, sb.st_size, sb.st_mtime);
+            // Recorded without a checksum (added by a quick scan): store one now, or a same-size
+            // corruption of the file could never be detected
+            int add_checksum = has_checksum && !db_checksum[0];
+            scanner_log_message(ctx, "UNCHANGED", filepath, add_checksum ? checksum : db_checksum, sb.st_size, sb.st_mtime);
+            sqlite3_stmt *up;
+            if (ctx->update_mode && add_checksum &&
+                sqlite3_prepare_v2(ctx->db, "UPDATE files SET checksum = ? WHERE full_path = ?", -1, &up, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(up, 1, checksum, -1, SQLITE_STATIC);
+                sqlite3_bind_text(up, 2, filepath, -1, SQLITE_STATIC);
+                if (sqlite3_step(up) == SQLITE_DONE) ctx->checksums_added++;
+                sqlite3_finalize(up);
+            }
             // A CORRUPT file whose contents match the original checksum again was restored
             if (ctx->update_mode && was_corrupt) scanner_set_file_status(ctx, filepath, NULL);
             g_mutex_unlock(&ctx->lock);
         }
     } else {
-        char checksum[HASH_SIZE] = "";
-        if (ctx->enable_checksum) compute_sha256(filepath, checksum);
-
         g_mutex_lock(&ctx->lock);
         ctx->new_files++;
         scanner_log_message(ctx, "NEW", filepath, checksum, sb.st_size, sb.st_mtime);
@@ -3578,8 +3661,7 @@ void scanner_scan_directory(ScannerContext *ctx, const char *dirpath) {
         // rather than silently scanning nothing
         int err = errno;
         g_mutex_lock(&ctx->lock);
-        ctx->errors++;
-        scanner_log_message(ctx, "ERROR", dirpath, "", 0, 0);
+        scanner_log_error(ctx, dirpath, err);
         if (strcmp(dirpath, ctx->scan_path) == 0) {
             snprintf(ctx->open_error, sizeof(ctx->open_error), "%s", strerror(err));
         }
@@ -3594,10 +3676,17 @@ void scanner_scan_directory(ScannerContext *ctx, const char *dirpath) {
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
 
         char filepath[MAX_PATH];
-        snprintf(filepath, sizeof(filepath), "%s/%s", dirpath, entry->d_name);
+        int path_len = snprintf(filepath, sizeof(filepath), "%s/%s", dirpath, entry->d_name);
+        if (path_len < 0 || (size_t)path_len >= sizeof(filepath)) {
+            g_mutex_lock(&ctx->lock);
+            scanner_log_error(ctx, dirpath, ENAMETOOLONG);
+            g_mutex_unlock(&ctx->lock);
+            continue;
+        }
 
         struct stat sb;
         int stat_ok = (stat(filepath, &sb) == 0);
+        int stat_errno = errno;
 
         if (is_ignored(path_below_root(ctx->scan_path, filepath), stat_ok && S_ISDIR(sb.st_mode))) {
             // Process ignored files to record them in database
@@ -3623,6 +3712,11 @@ void scanner_scan_directory(ScannerContext *ctx, const char *dirpath) {
                 }
                 g_thread_pool_push(ctx->pool, g_strdup(filepath), NULL);
             }
+        } else if (stat_errno != ENOENT) {
+            // Dangling symlinks are skipped; anything else (e.g. permissions) is an error
+            g_mutex_lock(&ctx->lock);
+            scanner_log_error(ctx, filepath, stat_errno);
+            g_mutex_unlock(&ctx->lock);
         }
     }
     closedir(dir);
@@ -3652,7 +3746,27 @@ int scanner_count_files(const char *root, const char *dirpath) {
 gpointer scanner_thread_func(gpointer data) {
     ScannerContext *ctx = (ScannerContext *)data;
 
+    error_log_init(&ctx->error_log, ctx->scan_path, ctx->db_path, ctx->enable_checksum, ctx->update_mode);
+
+    // Don't touch the database when the folder can't be read (drive not connected, access denied).
+    // Checked here rather than in the Start Scan handler: macOS may ask for permission meanwhile
+    struct stat root;
+    DIR *dir = opendir(ctx->scan_path);
+    if (!dir || fstat(dirfd(dir), &root) != 0) {
+        snprintf(ctx->open_error, sizeof(ctx->open_error), "%s", strerror(errno));
+        if (dir) closedir(dir);
+        ctx->errors++;
+        error_log_error(&ctx->error_log, ctx->scan_path, ctx->open_error);
+        error_log_finish(&ctx->error_log, 0, FALSE);
+        g_idle_add(scanner_scan_completed, ctx);
+        return NULL;
+    }
+    closedir(dir);
+    ctx->scan_dev = root.st_dev;
+
     if (sqlite3_open(ctx->db_path, &ctx->db) != SQLITE_OK) {
+        error_log_error(&ctx->error_log, ctx->db_path, sqlite3_errmsg(ctx->db));
+        error_log_finish(&ctx->error_log, 0, FALSE);
         g_idle_add(scanner_scan_completed, ctx);
         return NULL;
     }
@@ -3742,6 +3856,8 @@ gpointer scanner_thread_func(gpointer data) {
         scanner_step_done(ctx, "Updated the drive's entry");
     }
 
+    error_log_finish(&ctx->error_log, ctx->run_id, ctx->should_stop);
+
     g_idle_add(scanner_scan_completed, ctx);
     return NULL;
 }
@@ -3760,9 +3876,10 @@ gboolean scanner_scan_completed(gpointer data) {
 
     char results[3072], n[8][32];
     int len = snprintf(results, sizeof(results),
-             "Scan Complete!\n\nPath: %s\nDatabase: %s\nMode: %s\nChecksum: %s\nWorkers: %d\n\n"
+             "%s\n\nPath: %s\nDatabase: %s\nMode: %s\nChecksum: %s\nWorkers: %d\n\n"
              "Unchanged: %s\nChanged: %s\nCorrupt: %s\nNew: %s\nMissing: %s\nIgnored: %s\nErrors: %s\n\n"
              "Total: %s files",
+             ctx->open_error[0] ? "Scan Failed" : "Scan Complete!",
              ctx->scan_path, ctx->db_name,
              ctx->update_mode ? "Update" : "Read-only",
              ctx->enable_checksum ? "Enabled" : "Disabled",
@@ -3773,6 +3890,16 @@ gboolean scanner_scan_completed(gpointer data) {
              format_count(ctx->ignored, n[4], sizeof(n[4])), format_count(ctx->errors, n[5], sizeof(n[5])),
              format_count((long long)ctx->unchanged + ctx->changed + ctx->corrupt + ctx->new_files + ctx->missing + ctx->errors,
                           n[6], sizeof(n[6])));
+    if (ctx->checksums_added > 0 && len >= 0 && (size_t)len < sizeof(results)) {
+        len += snprintf(results + len, sizeof(results) - len,
+                 "\n\nChecksums added: %s (files recorded without one by an earlier quick scan)",
+                 format_count(ctx->checksums_added, n[7], sizeof(n[7])));
+    }
+    if (ctx->root_lost && len >= 0 && (size_t)len < sizeof(results)) {
+        len += snprintf(results + len, sizeof(results) - len,
+                 "\n\nError: the folder became unavailable during the scan (drive disconnected?). The scan is "
+                 "incomplete and missing files were not checked for. Reconnect the drive and scan again.");
+    }
     if (ctx->corrupt > 0 && len >= 0 && (size_t)len < sizeof(results)) {
         len += snprintf(results + len, sizeof(results) - len,
                  "\n\nWARNING: %s file%s changed (checksum or size) although the modification date is "
@@ -3783,7 +3910,7 @@ gboolean scanner_scan_completed(gpointer data) {
     }
     if (ctx->open_error[0] && len >= 0 && (size_t)len < sizeof(results)) {
         len += snprintf(results + len, sizeof(results) - len,
-                 "\n\nError: could not read %s (%s). No files were scanned.%s",
+                 "\n\nError: could not read %s (%s). No files were scanned and the database was not changed.%s",
                  ctx->scan_path, ctx->open_error,
                  strncmp(ctx->scan_path, "/Volumes/", 9) == 0
                      ? "\nmacOS may have denied access: allow File Tracker Unified under System Settings > "
@@ -3799,6 +3926,15 @@ gboolean scanner_scan_completed(gpointer data) {
 
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(w->scanner_results_text));
     gtk_text_buffer_set_text(buffer, results, -1);
+    if (ctx->error_log.path[0] || ctx->error_log.open_error[0]) {
+        GtkTextIter end;
+        char *text = ctx->error_log.open_error[0]
+            ? g_strdup_printf("\n\nWarning: the errors and corruption file was not saved (%s).", ctx->error_log.open_error)
+            : g_strdup_printf("\n\nErrors and corruption are listed in:\n%s", ctx->error_log.path);
+        gtk_text_buffer_get_end_iter(buffer, &end);
+        gtk_text_buffer_insert(buffer, &end, text, -1);
+        g_free(text);
+    }
     if (ctx->activity && ctx->activity->len > 0) {
         // Keep the finishing steps and their times below the results
         GtkTextIter end;
