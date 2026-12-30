@@ -80,7 +80,7 @@ A run that meets an error or a CORRUPT file also writes a text file, `~/data/fil
 
 ## Desktop Application
 
-The window has a sidebar on the left; pick a section there and it opens on the right. The sections ("tabs" below) are listed alphabetically, with About last: Drives, DupeFinder, File Locator, File Scanner, Logs, Summary, TreeView, About. The window opens on TreeView. The sidebar button at the left of the page header (or View > Toggle Sidebar, ⌃⌘S) collapses the sidebar to a narrow column of its icons (the window buttons move into the page header); the TreeView's drive list uses the room to show longer drive names. The window follows the macOS Light/Dark appearance.
+The window has a sidebar on the left; pick a section there and it opens on the right. The sections ("tabs" below) are listed alphabetically, with About last: Drives, DupeFinder, File Locator, File Scanner, Logs, Summary, TreeView, About. The window opens on TreeView. The sidebar button at the left of the page header (or View > Toggle Sidebar, ⌃⌘S) collapses the sidebar to a narrow column of its icons (the window buttons move into the page header); the drive lists in TreeView and Logs use the room to show longer drive names. The window follows the macOS Light/Dark appearance.
 
 ![TreeView with the sidebar collapsed to its icons, giving the drive list room for longer names](docs/screenshots/treeview-collapsed-sidebar.png)
 
@@ -118,7 +118,7 @@ Browse one database's file index like Finder's list view, whether or not the dri
 
 ![TreeView: Show only filters above a drive's folder tree, with the selected file's details on the right](docs/screenshots/treeview.png)
 
-- **Drives:** the list beside the sidebar shows every drive database, like Finder's Locations. Click a drive to browse it. The tree starts at the root of the drive (`/Volumes/<name>` for an external drive, `/` for the startup disk), shown above the tree with the file count and total size. Above the tree, **Location** shows where the drive is stored, as set on the Drives tab. **Refresh** reloads the drive list and the tree.
+- **Drives:** the list beside the sidebar shows every drive database, like Finder's Locations. Click a drive to browse it. Drag the divider beside the list to make room for long drive names; the app remembers the width, separately from the Logs tab's (in `~/.config/file_tracker/settings.ini`). The tree starts at the root of the drive (`/Volumes/<name>` for an external drive, `/` for the startup disk), shown above the tree with the file count and total size. Above the tree, **Location** shows where the drive is stored, as set on the Drives tab. **Refresh** reloads the drive list and the tree.
 - **Run:** **Current files** (the drive's file index now, the default) or one of the drive's scan runs, newest first. A run shows the files as that run found them: its size, date, checksum and status for each file (UNCHANGED, NEW, CHANGED, CORRUPT, MISSING, ERROR), with the Show only filters, totals and corrupt count applying to that run. Ignored entries are left out; missing and error entries show the file's last recorded size and date. A run that covered part of a drive, or was stopped, shows only what it reached. A run is read-only: Accept Current Contents works on Current files. Opening a drive shows its current files; **Open in TreeView** on the Logs tab opens a run directly.
 - **Folders** open with their disclosure triangle or a double-click and are loaded when first opened. A folder's Size, Files and Date Modified cover every file below it (Date Modified is the newest file's). Its Status summarizes the files below it, e.g. *1 corrupt, 2 missing*. A file's Status is its MISSING or CORRUPT mark, otherwise its status in the drive's most recent scan (NEW or CHANGED).
 - **Columns:** Name, Date Modified, Size, Files, Status, all sortable. CORRUPT files are highlighted across the whole row (red tint, warning icon, bold red name), and folders containing one show their name in red. File names and statuses are colored by status: corrupt and error red, changed (written, not corrupt) and missing yellow, new green. A folder's Status takes the color of the worst status below it. Type to search the names of the visible rows.
@@ -136,6 +136,8 @@ Browse one database's file index like Finder's list view, whether or not the dri
 
 ### Summary
 
+![Summary: a database's runs with changed and corrupt files counted apart, and the selected run's totals](docs/screenshots/summary.png)
+
 Pick a database to see its 10 most recent runs, with counts of unchanged, changed, corrupt, new, missing, ignored and error files. Select a run to see its totals. **Refresh** reloads the database list and runs.
 
 - **Changed or Corrupt:** the two are counted apart, in the run list (**Chg** and **Corrupt** columns) and in the totals. Changed files were written: their modification date changed. Corrupt files have a different checksum or size although their modification date did not change. See [Bit Rot](#bit-rot).
@@ -148,7 +150,7 @@ The detailed, per-file log of any run.
 
 ![Logs: a database's scan runs, the selected run's totals, and its per-file log with status filters](docs/screenshots/logs.png)
 
-- **Drives / Scan Runs:** pick a drive in the Drives column (as in the TreeView), then a run. **Refresh** reloads the drive list and the selected drive's runs. A drive's name is red when its latest run has corrupt or error entries. Runs with corrupt or error entries are listed in red, runs with changed or missing files in gold.
+- **Drives / Scan Runs:** pick a drive in the Drives column (as in the TreeView), then a run. Drag the divider beside the Drives column to make room for long drive names; the app remembers the width. **Refresh** reloads the drive list and the selected drive's runs. A drive's name is red when its latest run has corrupt or error entries. Runs with corrupt or error entries are listed in red, runs with changed or missing files in gold.
 - **Filters:** All, New, Changed, Corrupt, Missing, Unchanged, Ignored, Errors. One is selected at a time: choosing a filter clears the previous one. The run details show the Corrupt count when there is one.
 - **Note / Save Note:** select a run, edit its note in the Note box, and click **Save Note** (beside the Note label) — this works for any run, not just the latest. The note is also shown in Run Information, which updates when you save.
 - **Export** (on the Logs line, with Export Contents and Open in TreeView): save the files matching the current filter as CSV (`Status,Full Path`).
@@ -185,7 +187,7 @@ All columns are sortable; Available and Files (Last Run) sort numerically.
 
 Find a file across databases.
 
-![File Locator: one file name found on eight drives](docs/screenshots/file-locator.png)
+![File Locator: one file name found on three drives, one of them with different contents](docs/screenshots/file-locator.png)
 
 - **Search by:** File Name (exact, or tick **Partial** to match part of the name) or Checksum.
 - **Database:** one database or All Databases. **Refresh** reloads the list.
@@ -195,7 +197,7 @@ Find a file across databases.
 
 Find every copy of a file, or list every set of duplicates, within one drive, a chosen set of drives, or all drives.
 
-![DupeFinder: copies of one file with matching checksums across drives](docs/screenshots/dupefinder.png)
+![DupeFinder: copies of a group of photos across three drives, with their checksums](docs/screenshots/dupefinder.png)
 
 **Modes:**
 - **Search By File Name / Checksum:** find every copy of one file name or checksum. In names, `*` matches any run of characters (e.g. `*File*should*`); other characters, including `?` and `[`, match literally. Matching is case-sensitive. Checksum search is an exact SHA-256 match, case-insensitive.
@@ -338,9 +340,9 @@ After rebuilding, run `make apps` again so the bundle picks up the new binary. I
 | `launcher.c`, `launcher.m` | Legacy `.app` launchers. Not used: the bundle now runs the real binary directly |
 | `CLAUDE.md` | Notes for AI-assisted development |
 | `LICENSE` | MIT License |
-| `docs/user-guide/` | [User guide](<docs/user-guide/file_tracker - User Guide.md>): overview, workflows and detailed usage |
+| `docs/user-guide/` | [User guide](<docs/user-guide/file_tracker - User Guide.md>): overview, workflows and detailed usage (Markdown and PDF). `build_pdf.sh` rebuilds the PDF from the Markdown |
 | `docs/marketing/demo-videos/` | Demo videos, one per version. `recording/record_demo.sh` records one from the real app with sample drives |
-| `docs/screenshots/` | Screenshots used in this README and the user guide |
+| `docs/screenshots/` | Screenshots used in this README and the user guide. `recording/take_screenshots.sh` retakes them from the real app with sample drives |
 
 ## License
 

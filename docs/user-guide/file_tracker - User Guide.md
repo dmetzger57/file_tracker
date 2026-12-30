@@ -207,7 +207,7 @@ The databases are your only record of what the files should be, so back them up 
 
 ## 4. Using the app
 
-The screenshots are from an earlier version, so some details differ. In particular, the **Compare** section they show has been removed.
+The screenshots show made-up sample drives.
 
 ### The window
 
@@ -264,7 +264,7 @@ Browse a drive's files as you would in Finder, whether or not the drive is conne
 
 **Choose what to see**
 
-- **Drives:** click a drive to open it.
+- **Drives:** click a drive to open it. To make room for long names, drag the divider beside the list. The app remembers the width.
 - **Run:** **Current files** shows the record as it is now. Choose a run to see the files as that scan found them.
 - **Show only:** limits the tree to one kind of file.
 
@@ -295,6 +295,8 @@ Browse a drive's files as you would in Finder, whether or not the drive is conne
 
 Shows the 10 most recent runs of a database.
 
+![Summary](../screenshots/summary.png)
+
 1. Choose a **Database**.
 2. Click a run to see its totals under **Run Details**.
 
@@ -313,7 +315,7 @@ Lists the result for every file in a run.
 
 ![Logs](../screenshots/logs.png)
 
-1. Click a drive, then a run under **Scan Runs**.
+1. Click a drive, then a run under **Scan Runs**. If your drive names are cut off, drag the divider beside the **Drives** list to widen it. The app remembers the width.
 2. Choose a filter. Only one applies at a time.
 
 | Control | Use |
@@ -441,6 +443,7 @@ The list is read when the program starts, so reopen the app after editing it.
 | Drive databases | `~/db/FileTracker/<database name>.db` |
 | List of drives | `~/db/FileTracker/drives.db` |
 | Errors and corruption files | `~/data/file_tracker/` |
+| Widths of the Drives lists | `~/.config/file_tracker/settings.ini` |
 | Ignore list | `~/.rsync-ignore` |
 
 `~` is your home folder. To keep the databases elsewhere, set the `File_Tracker_DB_PATH` environment variable; see the [README](../../README.md#database-folder-file_tracker_db_path).
