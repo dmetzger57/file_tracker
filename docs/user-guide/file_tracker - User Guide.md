@@ -2,7 +2,7 @@
 
 File Tracker tells you whether the files on your archive drives are still the files you put there. It records a fingerprint of every file, then checks the drive against that record whenever you scan it again.
 
-This guide covers the File Tracker Unified app and the `file_tracker` command, version 0.0.4. To build from source, or for the database schema, see the [README](../../README.md).
+This guide covers the File Tracker Unified app and the `file_tracker` command, version 0.0.5. To build from source, or for the database schema, see the [README](../../README.md).
 
 ## Contents
 
