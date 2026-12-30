@@ -342,6 +342,7 @@ After rebuilding, run `make apps` again so the bundle picks up the new binary. I
 | `LICENSE` | MIT License |
 | `docs/user-guide/` | [User guide](<docs/user-guide/file_tracker - User Guide.md>): overview, workflows and detailed usage (Markdown and PDF). `build_pdf.sh` rebuilds the PDF from the Markdown |
 | `docs/marketing/demo-videos/` | Demo videos, one per version. `recording/record_demo.sh` records one from the real app with sample drives |
+| `docs/marketing/file_tracker-brochure.md`, `.pdf` | Two-page marketing brochure. `build_brochure.sh` rebuilds the PDF from the Markdown |
 | `docs/screenshots/` | Screenshots used in this README and the user guide. `recording/take_screenshots.sh` retakes them from the real app with sample drives |
 
 ## License
