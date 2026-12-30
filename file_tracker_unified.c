@@ -83,7 +83,7 @@ typedef struct {
 
     // Logs
     GtkWidget *logs_drive_list;          // Finder-style list of drive databases (as in TreeView)
-    GtkWidget *logs_drives_box;          // column holding it; widens while the sidebar is collapsed
+    GtkWidget *logs_drives_paned;        // divider beside it; moves right while the sidebar is collapsed
     GtkWidget *logs_runs_list;
     GtkWidget *logs_run_info_text;
     GtkWidget *logs_note_text;
@@ -134,7 +134,7 @@ typedef struct {
 
     // TreeView
     GtkWidget *treeview_drive_list;      // Finder-style list of drive databases
-    GtkWidget *treeview_drives_box;      // column holding it; widens while the sidebar is collapsed
+    GtkWidget *treeview_drives_paned;    // divider beside it; moves right while the sidebar is collapsed
     GtkWidget *treeview_missing_check;
     GtkWidget *treeview_filter_toggles[6];  // Show only: Unchanged, New, Modified, Deleted, Missing, Corrupt (TV_FILTER_*)
     GtkWidget *treeview_filter_all;      // "All": on when no filter is; clicking it clears them
@@ -1988,13 +1988,87 @@ static const char *ft_status_color(const char *status) {
 // Used by the Logs and TreeView tabs. Each row carries its database file name ("Name.db") as "db-file".
 
 // The drive columns take over the room the tab list gives up when it collapses
-#define DRIVE_COLUMN_WIDTH 190
+#define DRIVE_COLUMN_WIDTH 190      // until the user drags the divider
+#define DRIVE_COLUMN_MIN_WIDTH 120
+#define DRIVE_COLUMN_MAX_WIDTH 2000 // sanity limit for the settings file
 #define SIDEBAR_WIDTH 210
 #define SIDEBAR_COLLAPSED_WIDTH 44  // one icon plus row and list padding (.ft-sidebar-collapsed)
-void drive_columns_set_width(AppWindow *w) {
-    int width = DRIVE_COLUMN_WIDTH + (w->sidebar_collapsed ? SIDEBAR_WIDTH - SIDEBAR_COLLAPSED_WIDTH : 0);
-    if (w->logs_drives_box) gtk_widget_set_size_request(w->logs_drives_box, width, -1);
-    if (w->treeview_drives_box) gtk_widget_set_size_request(w->treeview_drives_box, width, -1);
+#define SIDEBAR_FREED_WIDTH (SIDEBAR_WIDTH - SIDEBAR_COLLAPSED_WIDTH)
+
+// The widths the user dragged the columns to: ~/.config/file_tracker/settings.ini, group [drive-columns],
+// one key per tab. They are the widths with the sidebar expanded, and apply to windows opened later.
+static char *settings_file_path(void) {
+    return g_build_filename(g_get_user_config_dir(), "file_tracker", "settings.ini", NULL);
+}
+
+static int drive_column_saved_width(const char *key) {
+    GKeyFile *settings = g_key_file_new();
+    char *path = settings_file_path();
+    int width = 0;
+    if (g_key_file_load_from_file(settings, path, G_KEY_FILE_NONE, NULL))
+        width = g_key_file_get_integer(settings, "drive-columns", key, NULL);
+    g_free(path);
+    g_key_file_free(settings);
+    return width >= DRIVE_COLUMN_MIN_WIDTH && width <= DRIVE_COLUMN_MAX_WIDTH ? width : DRIVE_COLUMN_WIDTH;
+}
+
+static void drive_column_save_width(const char *key, int width) {
+    GKeyFile *settings = g_key_file_new();
+    char *path = settings_file_path();
+    char *folder = g_path_get_dirname(path);
+    GError *error = NULL;
+    g_key_file_load_from_file(settings, path, G_KEY_FILE_KEEP_COMMENTS, NULL);  // keep the other settings
+    g_key_file_set_integer(settings, "drive-columns", key, width);
+    g_mkdir_with_parents(folder, 0755);
+    if (!g_key_file_save_to_file(settings, path, &error)) {
+        g_printerr("Could not save the drive column width: %s\n", error->message);
+        g_error_free(error);
+    }
+    g_free(folder);
+    g_free(path);
+    g_key_file_free(settings);
+}
+
+// Saves the width when the mouse button is released after a drag. Watching the button, not the divider's
+// position, keeps a small window or the sidebar button from replacing the width the user chose.
+static gboolean on_drive_column_event(GtkEventController *controller, GdkEvent *event, gpointer data) {
+    AppWindow *w = data;
+    GtkWidget *paned = gtk_event_controller_get_widget(controller);
+    GdkEventType type = gdk_event_get_event_type(event);
+    if (type != GDK_BUTTON_PRESS && type != GDK_BUTTON_RELEASE) return FALSE;
+    int position = gtk_paned_get_position(GTK_PANED(paned));
+    if (type == GDK_BUTTON_PRESS) {
+        g_object_set_data(G_OBJECT(paned), "press-position", GINT_TO_POINTER(position));
+    } else if (position != GPOINTER_TO_INT(g_object_get_data(G_OBJECT(paned), "press-position"))) {
+        int width = position - (w->sidebar_collapsed ? SIDEBAR_FREED_WIDTH : 0);
+        drive_column_save_width(g_object_get_data(G_OBJECT(paned), "settings-key"), MAX(width, DRIVE_COLUMN_MIN_WIDTH));
+    }
+    return FALSE;
+}
+
+// Puts a drive column beside the rest of its tab, with a divider that can be dragged. key: its settings key
+static GtkWidget *drive_column_paned_new(AppWindow *w, GtkWidget *drives, GtkWidget *content, const char *key) {
+    GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_widget_set_size_request(drives, DRIVE_COLUMN_MIN_WIDTH, -1);
+    gtk_paned_set_start_child(GTK_PANED(paned), drives);
+    gtk_paned_set_resize_start_child(GTK_PANED(paned), FALSE);
+    gtk_paned_set_shrink_start_child(GTK_PANED(paned), FALSE);
+    gtk_paned_set_end_child(GTK_PANED(paned), content);
+    gtk_paned_set_shrink_end_child(GTK_PANED(paned), FALSE);
+    gtk_paned_set_position(GTK_PANED(paned), drive_column_saved_width(key) + (w->sidebar_collapsed ? SIDEBAR_FREED_WIDTH : 0));
+
+    g_object_set_data(G_OBJECT(paned), "settings-key", (gpointer)key);
+    GtkEventController *events = gtk_event_controller_legacy_new();
+    gtk_event_controller_set_propagation_phase(events, GTK_PHASE_CAPTURE);
+    g_signal_connect(events, "event", G_CALLBACK(on_drive_column_event), w);
+    gtk_widget_add_controller(paned, events);
+    return paned;
+}
+
+// The sidebar collapsed or expanded: the column takes over the freed room, or gives it back
+static void drive_column_shift(GtkWidget *paned, int by) {
+    int width = gtk_paned_get_position(GTK_PANED(paned)) + by;
+    gtk_paned_set_position(GTK_PANED(paned), MAX(width, DRIVE_COLUMN_MIN_WIDTH));
 }
 
 // Builds the column ("Drives" heading over the list); *list_out gets the GtkListBox
@@ -2944,23 +3018,15 @@ static void logs_add_context_menu(AppWindow *w) {
 
 GtkWidget *create_logs_tab(AppWindow *w) {
     // Far left, beside the app's sidebar: the drives, as in the TreeView
-    w->logs_drives_box = drive_column_new(&w->logs_drive_list, G_CALLBACK(on_logs_drive_selected), w);
-    drive_columns_set_width(w);
-    GtkWidget *drives_divider = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(drives_divider, "ft-divider");
-
-    GtkWidget *tab = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_box_append(GTK_BOX(tab), w->logs_drives_box);
-    gtk_box_append(GTK_BOX(tab), drives_divider);
-
+    GtkWidget *drives = drive_column_new(&w->logs_drive_list, G_CALLBACK(on_logs_drive_selected), w);
     GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_widget_set_hexpand(paned, TRUE);
-    gtk_box_append(GTK_BOX(tab), paned);
+    GtkWidget *tab = drive_column_paned_new(w, drives, paned, "logs");
+    w->logs_drives_paned = tab;
     gtk_paned_set_shrink_start_child(GTK_PANED(paned), FALSE);
 
     // Middle: the drive's runs
     GtkWidget *left_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_size_request(left_box, 350, -1);
+    gtk_widget_set_size_request(left_box, 200, -1);  // gives way to a wider drive column
     gtk_widget_set_margin_start(left_box, 8);
     gtk_widget_set_margin_end(left_box, 8);
     gtk_widget_set_margin_top(left_box, 8);
@@ -6026,25 +6092,15 @@ static gint treeview_sort_int64(GtkTreeModel *model, GtkTreeIter *a, GtkTreeIter
 GtkWidget *create_treeview_tab(AppWindow *w) {
     // Far left, beside the app's sidebar: the drives, like Finder's Locations
     GtkWidget *drives = drive_column_new(&w->treeview_drive_list, G_CALLBACK(on_treeview_drive_selected), w);
-    w->treeview_drives_box = drives;
-    drive_columns_set_width(w);
-
-    GtkWidget *drives_divider = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(drives_divider, "ft-divider");
-
-    GtkWidget *tab = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_box_append(GTK_BOX(tab), drives);
-    gtk_box_append(GTK_BOX(tab), drives_divider);
-
     GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_widget_set_hexpand(paned, TRUE);
-    gtk_box_append(GTK_BOX(tab), paned);
+    GtkWidget *tab = drive_column_paned_new(w, drives, paned, "treeview");
+    w->treeview_drives_paned = tab;
     gtk_paned_set_shrink_start_child(GTK_PANED(paned), FALSE);
     gtk_paned_set_resize_end_child(GTK_PANED(paned), FALSE);
 
     // Middle: options and the folder tree
     GtkWidget *left_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_size_request(left_box, 640, -1);
+    gtk_widget_set_size_request(left_box, 540, -1);  // gives way to a wider drive column
     gtk_widget_set_margin_start(left_box, 8);
     gtk_widget_set_margin_end(left_box, 8);
     gtk_widget_set_margin_top(left_box, 8);
@@ -6061,6 +6117,10 @@ GtkWidget *create_treeview_tab(AppWindow *w) {
         "Current files: the drive's file index now. A scan run: the files as that run found them, "
         "with the status it logged (read-only)");
     g_signal_connect(w->treeview_run_combo, "changed", G_CALLBACK(on_treeview_run_changed), w);
+    // A run's long note is shortened rather than taking width from the drive column
+    GList *run_cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(w->treeview_run_combo));
+    if (run_cells) g_object_set(run_cells->data, "ellipsize", PANGO_ELLIPSIZE_END, "width-chars", 14, NULL);
+    g_list_free(run_cells);
     gtk_box_append(GTK_BOX(db_box), w->treeview_run_combo);
 
     w->treeview_missing_check = gtk_check_button_new_with_label("Show Missing Files");
@@ -6073,7 +6133,6 @@ GtkWidget *create_treeview_tab(AppWindow *w) {
     w->treeview_corrupt_label = gtk_label_new("");
     gtk_widget_set_tooltip_text(w->treeview_corrupt_label,
         "Files on this drive marked CORRUPT: contents changed although the date did not (possible bit rot)");
-    gtk_box_append(GTK_BOX(db_box), w->treeview_corrupt_label);
 
     GtkWidget *collapse_btn = gtk_button_new_with_label("Collapse All");
     g_signal_connect(collapse_btn, "clicked", G_CALLBACK(on_treeview_collapse_all_clicked), w);
@@ -6132,6 +6191,7 @@ GtkWidget *create_treeview_tab(AppWindow *w) {
     gtk_label_set_selectable(GTK_LABEL(w->treeview_root_label), TRUE);
     gtk_widget_set_hexpand(w->treeview_root_label, TRUE);
     gtk_box_append(GTK_BOX(info_box), w->treeview_root_label);
+    gtk_box_append(GTK_BOX(info_box), w->treeview_corrupt_label);
     gtk_box_append(GTK_BOX(left_box), info_box);
 
     GtkTreeStore *store = gtk_tree_store_new(TV_N_COLS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_BOOLEAN,
@@ -6528,6 +6588,11 @@ void app_window_show_page(AppWindow *w, const char *id) {
 // Collapsed, the sidebar shows only the section icons (names in their tooltips) and the
 // TreeView's drive list gets the room
 static void app_window_set_sidebar_collapsed(AppWindow *w, gboolean collapsed) {
+    if (collapsed != w->sidebar_collapsed) {
+        int by = collapsed ? SIDEBAR_FREED_WIDTH : -SIDEBAR_FREED_WIDTH;
+        drive_column_shift(w->logs_drives_paned, by);
+        drive_column_shift(w->treeview_drives_paned, by);
+    }
     w->sidebar_collapsed = collapsed;
     gtk_widget_set_size_request(w->sidebar, collapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH, -1);
     if (collapsed) gtk_widget_add_css_class(w->sidebar, "ft-sidebar-collapsed");
@@ -6543,7 +6608,6 @@ static void app_window_set_sidebar_collapsed(AppWindow *w, gboolean collapsed) {
         gtk_widget_set_halign(box, collapsed ? GTK_ALIGN_CENTER : GTK_ALIGN_FILL);
         gtk_widget_set_visible(gtk_widget_get_last_child(box), !collapsed);  // the name
     }
-    drive_columns_set_width(w);
 }
 
 static void on_toggle_sidebar_action(GSimpleAction *action, GVariant *parameter, gpointer user_data) {
@@ -6689,7 +6753,7 @@ static void app_window_new(GtkApplication *app) {
     g_object_set_data_full(G_OBJECT(w->window), "app-window", w, g_free);
     g_signal_connect(w->window, "close-request", G_CALLBACK(on_app_window_close_request), w);
     app_window_set_title(w, NULL);
-    gtk_window_set_default_size(GTK_WINDOW(w->window), 1420, 800);
+    gtk_window_set_default_size(GTK_WINDOW(w->window), 1440, 800);
 
     gtk_window_set_child(GTK_WINDOW(w->window), app_window_build_layout(w));
     const GActionEntry win_actions[] = {
