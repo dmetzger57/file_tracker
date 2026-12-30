@@ -99,6 +99,8 @@ static void damage(void){struct stat sb;if(stat(VICTIM,&sb))g_error("victim");st
  g_mkdir_with_parents("/Volumes/Photo Archive/2026/Beach Day",0755);for(int i=0;i<12;i++){char p[200];snprintf(p,200,"/Volumes/Photo Archive/2026/Beach Day/IMG_%d.jpg",1401+i);f=fopen(p,"wb");for(int j=0;j<200000+i*9000;j++)fputc((j*31+i*7)&255,f);fclose(f);}}
 static GtkWidget*headbtn(GtkWidget*tree,int c){return gtk_tree_view_column_get_button(gtk_tree_view_get_column(GTK_TREE_VIEW(tree),c));}
 static void cell(GtkWidget*tree,GtkTreePath*p,int c,double fx,double*x,double*y){GdkRectangle r;gtk_tree_view_get_cell_area(GTK_TREE_VIEW(tree),p,gtk_tree_view_get_column(GTK_TREE_VIEW(tree),c),&r);int X,Y;gtk_tree_view_convert_bin_window_to_widget_coords(GTK_TREE_VIEW(tree),r.x+r.width*fx,r.y+r.height/2,&X,&Y);double ox,oy;at(tree,0,0,&ox,&oy);*x=ox+X;*y=oy+Y;}
+// drags a divider to the right (left if by is negative)
+static void dragpane(GtkWidget*v,int by){GtkPaned*q=GTK_PANED(v);int from=gtk_paned_get_position(q);double x,y;at(v,0,.4,&x,&y);go(x+from+1,y,.8);hold(.3);click();for(int i=1;i<=36;i++){int d=by*ez(i/36.0);gtk_paned_set_position(q,from+d);px=x+from+1+d;if(capa<1)capa=fmin(1,capa+1.0/12);frame();}}
 static GtkTreePath*found;static gboolean pick(GtkTreeModel*m,GtkTreePath*p,GtkTreeIter*i,gpointer d){(void)d;char*s=NULL;gtk_tree_model_get(m,i,TV_COL_PATH,&s,-1);gboolean y=s&&!strcmp(s,VICTIM);g_free(s);if(y)found=gtk_tree_path_copy(p);return y;}
 
 int main(void){
@@ -135,10 +137,12 @@ int main(void){
 
   treeview_reset_filter(w); gtk_list_box_unselect_all(GTK_LIST_BOX(w->treeview_drive_list)); w->treeview_db_file[0]=0; say("<b>4. Locate.</b>  TreeView shows exactly which file is damaged"); page("TreeView","treeview"); gtk_list_box_unselect_all(GTK_LIST_BOX(w->treeview_drive_list)); w->treeview_db_file[0]=0;
   row(w->treeview_drive_list,"Photo Archive"); hold(.6);
+  say("Drag the divider to see long drive names. The app remembers the width"); dragpane(w->treeview_drives_paned,60); hold(2);
+  say("The Corrupt filter leaves only the damaged file");
   press(w->treeview_filter_toggles[TV_FILTER_CORRUPT],.7); gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(w->treeview_filter_toggles[TV_FILTER_CORRUPT]),TRUE); hold(.8);
   gtk_tree_model_foreach(gtk_tree_view_get_model(GTK_TREE_VIEW(w->treeview_tree)),pick,NULL); if(!found)g_error("victim row");
   cell(w->treeview_tree,found,0,.5,&x,&y); go(x,y,.7); click(); gtk_tree_selection_select_path(gtk_tree_view_get_selection(GTK_TREE_VIEW(w->treeview_tree)),found);
-  hold(.5); cam(1.3,1640,y+40,.8); say("Its original checksum is kept, so you can find an intact copy"); hmin=262; linebox(w->treeview_details_text,"SHA-256:",1); hmin=150; hold(3.2); unbox(); cam(1,0,0,.8);
+  hold(.5); cam(1.3,1640,y+40,.8); say("Its original checksum is kept, so you can find an intact copy"); hmin=304; linebox(w->treeview_details_text,"SHA-256:",1); hmin=150; hold(3.2); unbox(); cam(1,0,0,.8);
   char sum[HASH_SIZE]=""; {sqlite3*db;sqlite3_stmt*st;sqlite3_open("/Volumes/Demo/db/FileTracker/Photo Archive.db",&db);sqlite3_prepare_v2(db,"select checksum from files where full_path='"VICTIM"'",-1,&st,0);if(sqlite3_step(st)==SQLITE_ROW)g_strlcpy(sum,(const char*)sqlite3_column_text(st,0),sizeof sum);sqlite3_finalize(st);sqlite3_close(db);}
 
   say("<b>5. Recover.</b>  DupeFinder searches every drive for that checksum"); page("DupeFinder","dupes");
